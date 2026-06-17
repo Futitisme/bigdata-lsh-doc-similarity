@@ -1,0 +1,8 @@
+# Pinned to the versions this project was built and verified against.
+# Requires Java 17 (Spark 4.x does not support Java 19). See env.sh / README.
+pyspark==4.1.2
+py4j==0.10.9.9
+# Dataset collection (scikit-learn pulls numpy/scipy/joblib/threadpoolctl).
+scikit-learn==1.9.0
+# Better Spark memory spilling (silences the "install psutil" warning).
+psutil==7.2.2

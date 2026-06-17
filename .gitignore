@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+# Generated data and outputs (reproducible via scripts/01_build_dataset.py).
+data/json/
+data/xml/
+data/raw/
+output/
+.DS_Store
