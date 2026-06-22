@@ -1,0 +1,40 @@
+{
+  "config": {
+    "k": 3,
+    "num_hashes": 100,
+    "num_bands": 50,
+    "rows_per_band": 2,
+    "threshold": 0.5,
+    "format": "json"
+  },
+  "counts": {
+    "ground_truth_pairs": 100,
+    "lsh_candidate_pairs": 400,
+    "lsh_reported_pairs": 127,
+    "naive_pairs_above_threshold": 127,
+    "naive_comparisons": 2203950
+  },
+  "lsh_vs_naive_truth": {
+    "true_positives": 127,
+    "false_negatives": 0,
+    "false_positives": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "false_negative_rate": 0.0,
+    "f1": 1.0
+  },
+  "vs_injected_ground_truth": {
+    "gt_found_by_lsh": 97,
+    "gt_detectable_at_threshold": 97,
+    "gt_below_threshold": 3,
+    "recall_all_gt": 0.97,
+    "recall_detectable_gt": 1.0,
+    "precision_vs_gt": 0.7638,
+    "organic_non_injected_pairs": 30
+  },
+  "timing_seconds": {
+    "lsh_pipeline": 2.801,
+    "naive_all_pairs": 2.414,
+    "speedup_x": 0.9
+  }
+}

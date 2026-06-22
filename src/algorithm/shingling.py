@@ -1,4 +1,4 @@
-"""k-shingling  ---  OWNED BY PERSON 2 (baseline by Person 1).
+"""k-shingling  ---  OWNED BY PERSON 2.
 
 Converts a token list into a set of integer shingle ids. Each shingle is a
 window of ``k`` consecutive tokens joined by a space, hashed to a 32-bit int so
@@ -26,7 +26,7 @@ def shingle(tokens: list[str], k: int) -> set[int]:
         if not tokens:
             return set()
         return {_hash_shingle(" ".join(tokens))}
-    return {
-        _hash_shingle(" ".join(tokens[i : i + k]))
-        for i in range(len(tokens) - k + 1)
-    }
+    # Slide a width-k window with one zip over k offset views of the list.
+    # This avoids creating a fresh slice for every window position.
+    windows = zip(*(tokens[offset:] for offset in range(k)))
+    return {_hash_shingle(" ".join(window)) for window in windows}

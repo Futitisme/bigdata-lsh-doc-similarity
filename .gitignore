@@ -6,4 +6,6 @@ data/json/
 data/xml/
 data/raw/
 output/
+# Transient experiment log (buffered stdout).
+experiments/run.log
 .DS_Store

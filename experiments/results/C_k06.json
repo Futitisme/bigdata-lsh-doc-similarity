@@ -1,0 +1,33 @@
+{
+  "name": "C_k06",
+  "sweep": "C_shingle_k",
+  "num_hashes": 100,
+  "num_bands": 20,
+  "rows_per_band": 5,
+  "k": 6,
+  "threshold": 0.5,
+  "fmt": "json",
+  "scurve_threshold": 0.5493,
+  "result": {
+    "stage_seconds": {
+      "ingest": 2.9855,
+      "preprocess": 0.5021,
+      "shingling": 2.8494,
+      "minhash": 0.3118,
+      "lsh_candidates": 0.6823,
+      "verify_jaccard": 2.0317,
+      "write_output": 1.748
+    },
+    "counters": {
+      "num_documents": 2100,
+      "input_format": "json",
+      "naive_all_pairs": 2203950,
+      "lsh_candidate_pairs": 102,
+      "comparison_reduction_pct": 99.9954,
+      "similar_pairs_above_threshold": 98,
+      "rows_written": 98
+    },
+    "total_seconds": 11.1108,
+    "wall_seconds": 17.644
+  }
+}

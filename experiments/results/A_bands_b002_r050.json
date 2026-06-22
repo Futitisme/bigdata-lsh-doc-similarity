@@ -1,0 +1,33 @@
+{
+  "name": "A_bands_b002_r050",
+  "sweep": "A_bands_rows",
+  "num_hashes": 100,
+  "num_bands": 2,
+  "rows_per_band": 50,
+  "k": 3,
+  "threshold": 0.5,
+  "fmt": "json",
+  "scurve_threshold": 0.9862,
+  "result": {
+    "stage_seconds": {
+      "ingest": 2.8579,
+      "preprocess": 0.4319,
+      "shingling": 3.0429,
+      "minhash": 0.3219,
+      "lsh_candidates": 0.6325,
+      "verify_jaccard": 1.8339,
+      "write_output": 1.6897
+    },
+    "counters": {
+      "num_documents": 2100,
+      "input_format": "json",
+      "naive_all_pairs": 2203950,
+      "lsh_candidate_pairs": 30,
+      "comparison_reduction_pct": 99.9986,
+      "similar_pairs_above_threshold": 30,
+      "rows_written": 30
+    },
+    "total_seconds": 10.8107,
+    "wall_seconds": 17.507
+  }
+}
