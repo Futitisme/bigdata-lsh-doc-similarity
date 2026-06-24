@@ -1,0 +1,536 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---- Packages -------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+
+% ---- Style ----------------------------------------------------------------
+\newtheorem{theorem}{Theorem}
+\definecolor{codebg}{rgb}{0.96,0.96,0.96}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  breaklines=true,
+  frame=none,
+  columns=fullflexible,
+  keepspaces=true,
+}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% ---- Title ----------------------------------------------------------------
+\title{\textbf{Massive-Scale Near-Duplicate Document Detection\\
+with Apache Spark, MinHash and Locality Sensitive Hashing}}
+
+\author{
+  Leonid Vasilev \\ \small Matricola 169559 \\ \small \emph{Data pipeline (Person 1)}
+  \and
+  Akbar Hasanov \\ \small Matricola 167789 \\ \small \emph{Algorithm \& evaluation (Person 2)}
+  \and
+  Basel Altamimi \\ \small Matricola 163880 \\ \small \emph{Algorithm \& evaluation (Person 2)}
+}
+\date{Big Data --- Project Report \\ \today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We build a system that detects near-duplicate documents in a large text
+collection without comparing every pair. Documents are represented as sets of
+$k$-shingles, compressed into fixed-length \emph{MinHash} signatures that
+preserve Jaccard similarity, and bucketed with \emph{Locality Sensitive Hashing}
+(LSH) so that only similar documents are ever compared. Exact Jaccard similarity
+is computed only for the surviving candidate pairs. The pipeline is implemented
+in Apache Spark and runs end-to-end on a 2100-document corpus drawn from the 20
+Newsgroups dataset, into which 100 controlled near-duplicates were injected as
+ground truth. On the default configuration the detector examines only 133 of the
+$2{,}203{,}950$ possible pairs (a $99.994\%$ reduction), recovers $100\%$ of the
+detectable injected duplicates, and achieves $1.000$ precision with a $3.15\%$
+false-negative rate against an exact all-pairs baseline.
+\end{abstract}
+
+% ===========================================================================
+\section{Introduction}
+Given $n$ documents, finding all similar pairs by brute force requires
+$\binom{n}{2}=n(n-1)/2$ comparisons --- $O(n^2)$. For our corpus this is already
+$2{,}203{,}950$ pairs; at one million documents it is $\sim 5\times10^{11}$,
+which is infeasible. The goal of this project is to find near-duplicates
+\emph{without} performing this quadratic comparison.
+
+The strategy has three approximation stages, each with a precise, tunable error
+probability: (1) represent each document as a set of token shingles; (2) compress
+each set into a short signature that statistically preserves set similarity
+(MinHash); and (3) hash signatures so that only similar documents collide into
+shared buckets (LSH). A final exact-verification step removes any false
+positives, so the system trades a small, controllable number of \emph{missed}
+pairs for an enormous reduction in work.
+
+The work was divided by responsibility. \textbf{Person~1} (Leonid Vasilev) owns
+the data pipeline: dataset construction, the JSON/XML ingestion, preprocessing,
+Spark orchestration, I/O, and performance instrumentation. \textbf{Person~2}
+(Akbar Hasanov and Basel Altamimi) owns the similarity algorithm, its theory, and
+the experimental and accuracy evaluation.
+
+% ===========================================================================
+\section{Dataset and input formats}
+We use the \textbf{20 Newsgroups} corpus (real Usenet posts), fetched via
+scikit-learn so collection is fully reproducible and requires no web scraping. We
+take 2000 documents from four topics (\code{sci.space},
+\code{rec.sport.hockey}, \code{talk.politics.mideast}, \code{comp.graphics}),
+with headers, footers and quoted text removed, keeping documents of at least 20
+words.
+
+To obtain a \emph{known ground truth} for accuracy evaluation we inject a
+controlled $5\%$ of near-duplicates: a copy of a random document with a small
+number of random word edits (delete / duplicate / swap, at a $10\%$ edit rate).
+The 100 resulting pairs are recorded in \code{data/raw/\allowbreak ground\_truth.json}. The
+final collection is \textbf{2100 documents} (2000 originals $+$ 100
+near-duplicates).
+
+Every document has the schema \code{(doc\_id, source, title, text)} and is
+written in two formats:
+\begin{itemize}[noitemsep]
+  \item \textbf{JSON} --- newline-delimited (JSONL), read natively and in
+    parallel by \code{spark.read.json}.
+  \item \textbf{XML} --- sharded \code{<documents>} files, read with
+    \code{wholeTextFiles} and parsed per-shard with the Python standard library,
+    avoiding any external \code{spark-xml} dependency.
+\end{itemize}
+Both paths produce an identical DataFrame, so everything downstream is
+format-agnostic; we verify this equivalence experimentally in
+Section~\ref{sec:experiments}.
+
+% ===========================================================================
+\section{System architecture}
+The system is a Spark pipeline parameterised entirely by a configuration file and
+command-line overrides. It combines the DataFrame API (where work is relational:
+ingestion, cleaning) with the RDD API (where work is key/shuffle-shaped:
+shingling, banding, joins). The stages and the data shape flowing between them
+are:
+
+\begin{lstlisting}
+tokens_rdd    RDD[(doc_id, list[str])]
+   |  shingle(tokens, k)
+shingles_rdd  RDD[(doc_id, set[int])]        -- cached (reused twice)
+   |  minhash_signature(., hashes)
+sig_rdd       RDD[(doc_id, list[int])]
+   |  band -> (band, rows) bucket; groupByKey; pairs in bucket; distinct
+cand_rdd      RDD[(id_a, id_b)]   with id_a < id_b
+   |  join shingle sets onto each pair; exact Jaccard; filter >= t
+verified_rdd  RDD[(id_a, id_b, similarity)]
+\end{lstlisting}
+
+The SparkSession is created in one place with a config-driven master
+(\code{local[*]} locally, a cluster URL otherwise), so the same code scales
+without edits.
+
+% ===========================================================================
+\section{Data pipeline (Person 1)}
+\paragraph{Ingestion.} Both formats are read into the canonical
+\code{(doc\_id, source, title, text)} schema. A subtlety: newsgroup text contains
+raw control bytes that are illegal in XML 1.0, so the dataset builder strips them
+when writing XML (JSON escapes them automatically), keeping every shard
+well-formed.
+
+\paragraph{Preprocessing.} The raw \code{text} is turned into a normalised
+\code{tokens} array using native Spark SQL functions only (no Python UDF, so the
+work stays in the JVM): lowercase, strip non-letters, split on whitespace, drop
+tokens shorter than two characters, and remove a compact English stopword list
+with a higher-order \code{filter}. The \code{tokens} column is the input contract
+for the algorithm.
+
+% ===========================================================================
+\section{The similarity algorithm (Person 2)}
+
+\subsection{Shingling and Jaccard similarity}
+A \textbf{$k$-shingle} is a contiguous sequence of $k$ tokens. Sliding a width-$k$
+window over a document's token list yields its shingle set; each shingle string
+is hashed to a 32-bit integer (CRC-32), so a document becomes a \emph{set of
+integers}. The similarity of two shingle sets is the \textbf{Jaccard
+coefficient}
+\begin{equation}
+  J(A,B) = \frac{|A \cap B|}{|A \cup B|} \in [0,1].
+\end{equation}
+The parameter $k$ controls specificity: small $k$ (e.g.\ $k=1$, bag-of-words)
+ignores word order; large $k$ requires long verbatim runs to match. We use $k=3$.
+
+\subsection{MinHash: compressing sets while preserving Jaccard}
+Comparing sets directly is expensive. MinHash replaces each set with a short
+signature whose agreement rate \emph{estimates} the Jaccard similarity.
+
+\begin{theorem}[MinHash property]
+Let $\pi$ be a random permutation of the shingle universe and define
+$h(S)=\min_{x\in S}\pi(x)$. Then
+\begin{equation}
+  \Pr[\,h(A)=h(B)\,] = J(A,B).
+\end{equation}
+\end{theorem}
+\begin{proof}
+Consider the element of $A\cup B$ assigned the smallest value by $\pi$. The two
+minima $h(A)$ and $h(B)$ coincide exactly when this smallest element lies in both
+sets, i.e.\ in $A\cap B$. Under a uniformly random permutation every element of
+$A\cup B$ is equally likely to be the smallest, so the probability that it
+belongs to the intersection is $|A\cap B|/|A\cup B| = J(A,B)$.
+\end{proof}
+
+Using $n$ independent hash functions, the signature is
+$\mathrm{sig}(S)=[\,h_1(S),\dots,h_n(S)\,]$. Each coordinate matches between two
+documents with probability $J(A,B)$, independently, so the fraction of matching
+coordinates is an unbiased estimator of similarity:
+\begin{equation}
+  \hat J=\tfrac{1}{n}\bigl|\{i:\mathrm{sig}(A)_i=\mathrm{sig}(B)_i\}\bigr|,
+  \quad \mathbb{E}[\hat J]=J,
+  \quad \mathrm{Var}[\hat J]=\frac{J(1-J)}{n}.
+\end{equation}
+With $n=100$ the standard error is at most $\sqrt{0.25/100}=0.05$; the estimate
+improves as $1/\sqrt{n}$.
+
+\paragraph{Implementation.} Random permutations are approximated by universal
+hash functions $h(x)=(a x + b)\bmod p$ with random $a\in[1,p),\,b\in[0,p)$. Two
+implementation choices made by Person~2:
+\begin{itemize}[noitemsep]
+  \item \textbf{Vectorisation.} The whole signature is computed as a single NumPy
+    outer product of the coefficient vectors against the shingle vector, reduced
+    by a per-function minimum --- replacing a Python double loop. This makes the
+    MinHash stage time essentially independent of signature length
+    (Section~\ref{sec:experiments}, Table~\ref{tab:hashes}).
+  \item \textbf{Prime $p=2^{31}-1$.} Vectorising in 64-bit integers requires
+    $a s + b < 2^{63}$. With a 31-bit Mersenne prime every factor is below
+    $2^{31}$, so the product stays below $2^{62}$ and never overflows; the
+    $2^{31}$-element hash universe is far larger than any document's shingle
+    count, making collisions negligible.
+\end{itemize}
+
+\subsection{LSH banding and the S-curve}
+Even with signatures, comparing all pairs is still $O(n^2)$. LSH avoids this by
+splitting each length-$n$ signature into $b$ \textbf{bands} of $r$ \textbf{rows}
+($n=b\,r$), hashing each band into a bucket. \textbf{Two documents become a
+candidate pair if they share a bucket in at least one band.}
+
+For a pair of true similarity $s$, assuming row independence:
+\begin{align}
+  \Pr[\text{agree on one band}]      &= s^{r}, \nonumber\\
+  \Pr[\text{differ on all $b$ bands}]&= (1-s^{r})^{b}, \nonumber\\
+  \Pr[\text{become a candidate}]     &= 1-(1-s^{r})^{b}. \label{eq:scurve}
+\end{align}
+Equation~\eqref{eq:scurve} is the characteristic \textbf{S-curve}
+(Figure~\ref{fig:scurve}): near 0 for dissimilar pairs, rising steeply through a
+transition, near 1 for similar pairs. The transition (where the probability is
+$\approx 0.5$) sits at
+\begin{equation}
+  t^{*} \approx \left(\tfrac{1}{b}\right)^{1/r}.
+\end{equation}
+This $t^{*}$ is the de-facto threshold the LSH stage enforces, controlled by the
+band geometry: more bands / fewer rows lowers $t^{*}$ (more sensitive, more
+candidates, fewer misses); fewer bands / more rows raises it. The default
+$b=20,\,r=5$ gives $t^{*}\approx0.55$, matched to the output threshold $t=0.5$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.82\linewidth, height=6cm,
+  xlabel={true similarity $s$}, ylabel={$\Pr[\text{candidate}]$},
+  domain=0:1, samples=120, ymin=0, ymax=1.02, xmin=0, xmax=1,
+  legend pos=south east, legend cell align=left, grid=both,
+  every axis plot/.append style={very thick},
+]
+\addplot[blue]   {1-(1-x^10)^10}; \addlegendentry{$b{=}10,\ r{=}10$ (strict)}
+\addplot[red]    {1-(1-x^5)^20};  \addlegendentry{$b{=}20,\ r{=}5$ (default)}
+\addplot[orange] {1-(1-x^2)^50};  \addlegendentry{$b{=}50,\ r{=}2$ (sensitive)}
+\addplot[black,dashed,thin] coordinates {(0.5,0) (0.5,1.02)};
+\end{axis}
+\end{tikzpicture}
+\caption{Theoretical LSH detection probability (Eq.~\ref{eq:scurve}) for three
+band geometries at $n=100$. The dashed line marks the output threshold $t=0.5$.
+Lowering $t^{*}$ (more bands) shifts the curve left, detecting more pairs.}
+\label{fig:scurve}
+\end{figure}
+
+\subsection{Exact verification --- and why precision is perfect}
+Candidates are only \emph{likely} to be similar. The final stage computes the
+\emph{exact} Jaccard for each candidate pair and keeps those with $J\ge t$.
+Because every reported pair is checked exactly,
+\begin{equation}
+  \text{LSH output} \;\subseteq\; \{\text{pairs with } J\ge t\}.
+\end{equation}
+LSH therefore \textbf{cannot report a false positive} --- its precision against
+the exact truth is always $1.0$. Its only possible error is a \textbf{false
+negative}: a similar pair whose signatures never collided in any band. This is
+exactly the (small, tunable) miss probability of the S-curve, and is what
+Section~\ref{sec:accuracy} measures.
+
+% ===========================================================================
+\section{Performance}
+Table~\ref{tab:timing} gives the per-stage wall-clock profile of the default
+configuration (2100 documents, local mode, cold start). Ingestion and shingling
+dominate; the vectorised MinHash stage is the cheapest compute step
+($\sim\!0.33$\,s, down from $\sim\!1.1$\,s before vectorisation). Regardless of
+configuration the comparison reduction is overwhelming: against the
+$2{,}203{,}950$ naive comparisons, the default surfaces only 133 candidate pairs
+--- a $99.994\%$ reduction.
+
+\begin{table}[h]
+\centering
+\caption{Per-stage time, default configuration ($k{=}3,\,n{=}100,\,b{=}20,\,r{=}5,\,t{=}0.5$).}
+\label{tab:timing}
+\begin{tabular}{lr}
+\toprule
+Stage & Time (s) \\
+\midrule
+Ingest          & 3.04 \\
+Preprocess      & 0.52 \\
+Shingling       & 3.02 \\
+MinHash         & 0.33 \\
+LSH candidates  & 0.71 \\
+Verify (Jaccard)& 1.85 \\
+Write output    & 2.00 \\
+\midrule
+\textbf{Total}  & \textbf{11.5} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ===========================================================================
+\section{Parameter experiments}
+\label{sec:experiments}
+We ran 34 configurations, each as an isolated cold-start subprocess for
+comparable timings (\code{experiments/run\_experiments.py}). The corpus is
+2100 documents throughout.
+
+\paragraph{Bands $\times$ rows.} Table~\ref{tab:bands} sweeps every factorisation
+of $n=100$. As $b$ rises, $t^{*}$ falls and candidates grow $29\to1482$ (a
+$51\times$ swing), but the genuinely similar pairs \emph{plateau at 127}: the
+widening gap is verification wasted on pairs that fail the threshold
+(Figure~\ref{fig:bands}).
+
+\begin{table}[h]
+\centering
+\caption{Bands $\times$ rows tradeoff ($n{=}100,\,k{=}3,\,t{=}0.5$).}
+\label{tab:bands}
+\begin{tabular}{rrrrr}
+\toprule
+$b$ & $r$ & $t^{*}\!\approx\!(1/b)^{1/r}$ & candidates & similar ($\ge0.5$) \\
+\midrule
+1   & 100 & 1.00 & 29   & 29  \\
+5   & 20  & 0.92 & 41   & 41  \\
+10  & 10  & 0.79 & 79   & 79  \\
+\textbf{20} & \textbf{5} & \textbf{0.55} & \textbf{133} & \textbf{123} \\
+25  & 4   & 0.45 & 158  & 125 \\
+50  & 2   & 0.14 & 400  & 127 \\
+100 & 1   & 0.01 & 1482 & 127 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.82\linewidth, height=6cm,
+  xlabel={number of bands $b$ (rows $r=100/b$)},
+  ylabel={pairs (log scale)},
+  ymode=log, grid=both, legend pos=north west, legend cell align=left,
+  every axis plot/.append style={very thick, mark=*},
+]
+\addplot coordinates {(1,29)(5,41)(10,79)(20,133)(25,158)(50,400)(100,1482)};
+\addlegendentry{LSH candidate pairs}
+\addplot coordinates {(1,29)(5,41)(10,79)(20,123)(25,125)(50,127)(100,127)};
+\addlegendentry{similar pairs ($\ge0.5$)}
+\end{axis}
+\end{tikzpicture}
+\caption{Measured candidates explode with more bands while true similar pairs
+plateau at 127. The vertical gap is wasted verification.}
+\label{fig:bands}
+\end{figure}
+
+\paragraph{Threshold.} The candidate count is \emph{constant at 133} for every
+threshold from $0.1$ to $0.9$ (Figure~\ref{fig:thresh}): the threshold is a
+post-verification filter and does not touch the LSH stage. Only the reported
+count changes, tracing the similarity distribution of the candidates. Results can
+thus be re-thresholded for free without re-running LSH.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.82\linewidth, height=5.2cm,
+  xlabel={similarity threshold $t$}, ylabel={pairs},
+  grid=both, ymin=0, xmin=0.05, xmax=0.95,
+  every axis plot/.append style={very thick, mark=*},
+]
+\addplot coordinates {(0.1,133)(0.2,133)(0.3,133)(0.4,131)(0.5,123)(0.6,111)(0.7,89)(0.8,60)(0.9,41)};
+\addlegendentry{similar pairs}
+\addplot[red,dashed,mark=none] coordinates {(0.05,133)(0.95,133)};
+\addlegendentry{candidates (constant)}
+\end{axis}
+\end{tikzpicture}
+\caption{Threshold sweep ($b{=}20,r{=}5$): candidates are fixed; the reported
+count follows the candidates' similarity distribution.}
+\label{fig:thresh}
+\end{figure}
+
+\paragraph{Shingle size and signature length.}
+Larger shingles are more specific, so similarities and pair counts fall
+(Table~\ref{tab:k}). Longer signatures reduce estimator variance and (here, since
+$b=n/5$) raise sensitivity, so recall climbs then plateaus by $\sim\!150$ hashes;
+crucially, the vectorised MinHash time stays \emph{flat}
+(Table~\ref{tab:hashes}).
+
+\begin{table}[h]
+\centering
+\begin{minipage}[t]{0.48\linewidth}
+\centering
+\caption{Shingle size $k$ ($b{=}20,r{=}5,t{=}0.5$).}
+\label{tab:k}
+\begin{tabular}{rrr}
+\toprule
+$k$ & candidates & similar \\
+\midrule
+1  & 162 & 142 \\
+2  & 137 & 128 \\
+3  & 133 & 123 \\
+5  & 110 & 101 \\
+8  & 81  & 75  \\
+10 & 72  & 61  \\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.48\linewidth}
+\centering
+\caption{Signature length $n$ ($r{=}5,t{=}0.5$).}
+\label{tab:hashes}
+\begin{tabular}{rrr}
+\toprule
+$n$ & similar & MinHash (s) \\
+\midrule
+25  & 99  & 0.31 \\
+50  & 116 & 0.34 \\
+100 & 123 & 0.33 \\
+150 & 126 & 0.37 \\
+200 & 126 & 0.36 \\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+\paragraph{Format equivalence.} JSON and XML inputs produce identical downstream
+results (133 candidates, 123 similar), confirming the two ingestion paths are
+equivalent.
+
+% ===========================================================================
+\section{Accuracy and false-negative evaluation}
+\label{sec:accuracy}
+\code{experiments/evaluate\_accuracy.py} compares the LSH output against (a) the
+100 injected ground-truth pairs and (b) a \textbf{naive all-pairs baseline} that
+computes exact Jaccard over all $2{,}203{,}950$ pairs --- the complete answer a
+perfect detector returns at the threshold. Because LSH verifies exactly, the
+baseline isolates its false negatives.
+
+\paragraph{Default configuration.} Table~\ref{tab:acc} summarises the result.
+Precision is $1.000$ with zero false positives, as predicted. Recall against the
+true answer is $96.9\%$: of 127 truly-$\ge0.5$ pairs, LSH found 123 and missed 4
+(a $3.15\%$ false-negative rate). Of the 100 injected pairs, three were edited
+below $0.5$ (the baseline misses them too --- a threshold effect, not an LSH
+fault), so LSH recovers \textbf{$100\%$ of the 97 detectable injected
+duplicates}. The baseline also surfaced \textbf{30 organic near-duplicates} ---
+real $\ge0.5$ pairs already present in 20 Newsgroups (reposts, quoted replies)
+that were never injected; these are why precision measured against the injected
+set \emph{alone} appears as $0.79$ rather than its true value of $1.0$.
+
+\begin{table}[h]
+\centering
+\caption{Accuracy at the default configuration ($k{=}3,b{=}20,r{=}5,t{=}0.5$).}
+\label{tab:acc}
+\begin{tabular}{lrrrr}
+\toprule
+Reference & precision & recall & false neg & false pos \\
+\midrule
+vs.\ naive exact-Jaccard truth (127) & \textbf{1.000} & \textbf{0.969} & 4 & 0 \\
+vs.\ injected GT --- detectable (97)  & ---            & \textbf{1.000} & 0 & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{The false-negative rate is a tunable.} Re-evaluating across band
+geometries (Table~\ref{tab:fn}) isolates the effect: precision stays pinned at
+$1.000$ everywhere, and \emph{only recall moves}, exactly as the S-curve
+predicts. Lowering $t^{*}$ (more bands) buys recall at the cost of more
+candidates to verify.
+
+\begin{table}[h]
+\centering
+\caption{False negatives vs.\ LSH sensitivity (vs.\ the exact all-pairs truth).}
+\label{tab:fn}
+\begin{tabular}{lrrrr}
+\toprule
+configuration & $t^{*}$ & candidates & recall & false neg \\
+\midrule
+$b{=}10,r{=}10$ (strict)    & 0.79 & 79  & 0.622 & 48 \\
+$b{=}20,r{=}5$ (default)    & 0.55 & 133 & 0.969 & 4  \\
+$b{=}50,r{=}2$ (sensitive)  & 0.14 & 400 & 1.000 & 0  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{On scale.} At 2100 documents the naive baseline is not slower in
+wall-clock time ($\sim\!2.3$\,s vs.\ LSH's $\sim\!2.7$\,s): with sparse shingle
+overlap and parallel execution, brute force is cheap, and LSH pays fixed overhead
+for hashing and shuffles. LSH's advantage is \emph{asymptotic} --- the metric
+that matters is the comparison reduction. Naive work is $O(n^2)$ and becomes
+infeasible in the millions of documents, while LSH stays near-linear. The small
+corpus is chosen to make the exact ground truth tractable, not to showcase LSH's
+raw speed.
+
+% ===========================================================================
+\section{Conclusions}
+Shingling, MinHash and LSH together turn an $O(n^2)$ similarity search into
+near-linear candidate generation plus a tiny exact-verification set, with every
+approximation governed by a precise probability. MinHash signatures estimate
+Jaccard with error $\sim\!1/\sqrt{n}$; LSH banding shapes an S-curve whose
+transition $t^{*}\approx(1/b)^{1/r}$ is tuned to the threshold; and exact
+verification makes precision perfect by construction, leaving false negatives as
+the only --- and deliberately tunable --- error. At the default operating point
+the detector recovers all detectable injected duplicates and $96.9\%$ of all true
+$\ge0.5$ pairs while examining 133 of $2.2$ million possible pairs.
+
+% ===========================================================================
+\section*{Author contributions}
+\addcontentsline{toc}{section}{Author contributions}
+\begin{itemize}[noitemsep]
+  \item \textbf{Leonid Vasilev} (163880, Person~1) --- dataset construction and
+    near-duplicate injection, JSON/XML ingestion, text preprocessing, Spark
+    session and pipeline orchestration, input/output management, and performance
+    instrumentation.
+  \item \textbf{Akbar Hasanov} (167789, Person~2) and \textbf{Basel Altamimi}
+    (169559, Person~2) --- the similarity algorithm (shingling, MinHash, LSH
+    banding, exact Jaccard verification) and its optimisation, the parameter
+    experiments, the accuracy and false-negative evaluation against the naive
+    all-pairs baseline, and the algorithm theory of this report.
+\end{itemize}
+
+\paragraph{Reproducibility.} The whole project regenerates from these entry
+points:
+\begin{itemize}[noitemsep]
+  \item \code{python scripts/01\_build\_dataset.py} --- build the corpus.
+  \item \code{python scripts/run\_pipeline.py} --- run the detector.
+  \item \code{python experiments/run\_experiments.py} --- reproduce all
+    parameter-sweep tables and figures.
+  \item \code{python experiments/evaluate\_accuracy.py} --- reproduce the
+    accuracy and false-negative results.
+\end{itemize}
+
+\end{document}
