@@ -6,4 +6,8 @@ data/json/
 data/xml/
 data/raw/
 output/
+
+# Generated experiment archives. Keep summaries only if you want to publish
+# final numbers; do not commit Spark output shards from each run.
+experiments/results/*/*/
 .DS_Store

@@ -30,17 +30,33 @@ def lsh_candidate_pairs(sig_rdd: "RDD", num_bands: int, rows_per_band: int) -> "
     ``sig_rdd`` is RDD[(doc_id, signature)]. Documents sharing any band bucket
     are emitted as candidate pairs.
     """
-    buckets = sig_rdd.flatMap(
-        lambda kv: list(_band_buckets(kv[0], kv[1], num_bands, rows_per_band))
+    if num_bands <= 0 or rows_per_band <= 0:
+        raise ValueError("num_bands and rows_per_band must both be >= 1")
+
+    expected_length = num_bands * rows_per_band
+
+    def validate_and_bucket(kv):
+        doc_id, signature = kv
+        if len(signature) != expected_length:
+            raise ValueError(
+                f"signature for {doc_id!r} has length {len(signature)}; "
+                f"expected {expected_length}"
+            )
+        return _band_buckets(doc_id, signature, num_bands, rows_per_band)
+
+    buckets = sig_rdd.flatMap(validate_and_bucket)
+
+    # Build a set per bucket with map-side combining.  Unlike groupByKey, this
+    # removes duplicate ids before the shuffle and transfers less data.
+    grouped = buckets.combineByKey(
+        lambda doc_id: {doc_id},
+        lambda ids, doc_id: ids | {doc_id},
+        lambda left, right: left | right,
     )
-    # Group doc_ids per bucket, then emit all within-bucket pairs.
-    grouped = buckets.groupByKey().mapValues(list)
 
-    def pairs_in_bucket(ids: list[str]):
-        unique_sorted = sorted(set(ids))
+    def pairs_in_bucket(ids: set[str]):
+        unique_sorted = sorted(ids)
         for a, b in combinations(unique_sorted, 2):
-            yield ((a, b), 1)
+            yield (a, b)
 
-    return grouped.flatMap(lambda kv: list(pairs_in_bucket(kv[1]))).reduceByKey(
-        lambda x, y: x
-    ).keys()
+    return grouped.values().flatMap(pairs_in_bucket).distinct()
