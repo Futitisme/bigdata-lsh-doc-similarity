@@ -1,0 +1,33 @@
+{
+  "name": "B_thresh_t0.1",
+  "sweep": "B_threshold",
+  "num_hashes": 100,
+  "num_bands": 20,
+  "rows_per_band": 5,
+  "k": 3,
+  "threshold": 0.1,
+  "fmt": "json",
+  "scurve_threshold": 0.5493,
+  "result": {
+    "stage_seconds": {
+      "ingest": 3.3069,
+      "preprocess": 0.7796,
+      "shingling": 3.2732,
+      "minhash": 0.3184,
+      "lsh_candidates": 0.7429,
+      "verify_jaccard": 1.8501,
+      "write_output": 2.0077
+    },
+    "counters": {
+      "num_documents": 2100,
+      "input_format": "json",
+      "naive_all_pairs": 2203950,
+      "lsh_candidate_pairs": 133,
+      "comparison_reduction_pct": 99.994,
+      "similar_pairs_above_threshold": 133,
+      "rows_written": 133
+    },
+    "total_seconds": 12.2789,
+    "wall_seconds": 19.017
+  }
+}
