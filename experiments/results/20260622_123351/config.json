@@ -1,0 +1,40 @@
+{
+  "spark": {
+    "app_name": "DocSimilarityLSH",
+    "master": "local[*]",
+    "shuffle_partitions": 16,
+    "driver_memory": "4g",
+    "log_level": "WARN"
+  },
+  "dataset": {
+    "num_documents": 2000,
+    "categories": [
+      "sci.space",
+      "rec.sport.hockey",
+      "talk.politics.mideast",
+      "comp.graphics"
+    ],
+    "near_duplicate_fraction": 0.05,
+    "near_duplicate_edit_rate": 0.1,
+    "random_seed": 42
+  },
+  "preprocessing": {
+    "lowercase": true,
+    "strip_non_alpha": true,
+    "min_token_length": 2,
+    "remove_stopwords": true
+  },
+  "algorithm": {
+    "shingle_size_k": 3,
+    "num_hashes": 100,
+    "num_bands": 20,
+    "rows_per_band": 5,
+    "similarity_threshold": 0.5
+  },
+  "paths": {
+    "raw_dir": "data/raw",
+    "json_dir": "data/json",
+    "xml_dir": "data/xml",
+    "output_dir": "output"
+  }
+}
