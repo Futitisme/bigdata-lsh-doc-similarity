@@ -55,6 +55,61 @@ python scripts/run_pipeline.py --num-bands 25 --rows-per-band 4 --num-hashes 100
 python scripts/run_pipeline.py --shingle-size-k 5 --similarity-threshold 0.7
 ```
 
+## Person 2: tests and experiments
+
+Run the deterministic algorithm tests (including local Spark candidate and
+verification tests):
+
+```bash
+source env.sh
+python -m unittest discover -v
+```
+
+Evaluate the latest pipeline output against the injected near-duplicate pairs:
+
+```bash
+python scripts/evaluate_results.py
+```
+
+Add `--exact-baseline` to compute distributed all-pairs Jaccard truth. This is
+slower, but provides true LSH precision, recall, and F1 rather than only recall
+of the injected pairs:
+
+```bash
+python scripts/evaluate_results.py --exact-baseline
+```
+
+If the latest pipeline run used CLI overrides, pass the matching values to the
+evaluator, for example `--shingle-size-k 5 --similarity-threshold 0.7`.
+
+Run the complete one-factor-at-a-time parameter suite:
+
+```bash
+python scripts/run_experiments.py --preset standard
+```
+
+For a short smoke experiment, or to omit the quadratic exact baseline:
+
+```bash
+python scripts/run_experiments.py --preset quick
+python scripts/run_experiments.py --preset standard --skip-exact
+```
+
+Every experiment is archived under `experiments/results/<timestamp>/`. Each
+run contains its parameters, Spark timings, accuracy metrics, and pair outputs;
+`summary.csv` and `summary.json` combine the entire suite for analysis. The
+standard suite varies one factor at a time around the default configuration:
+
+* band layouts: `50x2`, `25x4`, `20x5`, `10x10`, `5x20`;
+* shingle sizes: `k=2,3,5`;
+* similarity thresholds: `0.3,0.5,0.7`;
+* signature sizes: `50,100,200` hashes with five rows per band.
+
+Injected-pair recall and exact-baseline recall answer different questions. The
+former measures recovery of planted near-duplicates; the latter also counts
+naturally similar corpus documents and is the appropriate source for LSH
+precision/recall claims.
+
 ## Outputs
 
 * `output/similar_pairs_csv/` — similar pairs `(doc_a, doc_b, similarity)`, CSV
@@ -87,5 +142,6 @@ big_data/
 │   ├── metrics.py             # stage timers + counters
 │   └── algorithm/             # PERSON 2: shingling, minhash, lsh, jaccard
 ├── docs/AGENT_HANDOFF.md      # contract + entry points for Person 2
-└── report/REPORT_person1.md   # Person 1 written report
+├── report/REPORT_person1.md   # Person 1: data pipeline and Spark
+└── report/REPORT_person2.md   # Person 2: algorithms and evaluation
 ```
